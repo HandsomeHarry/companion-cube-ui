@@ -3,6 +3,7 @@
 //! Raw image pixels only exist in memory briefly — never written to disk.
 
 use anyhow::Result;
+use core_graphics::geometry::CGRect;
 use objc::runtime::Object;
 use objc::{class, msg_send, sel, sel_impl};
 
@@ -113,36 +114,77 @@ unsafe fn vision_ocr_inner(image_data: &[u8]) -> Result<String> {
         return Ok(String::new());
     }
 
-    let mut text_parts = Vec::with_capacity(count);
+    // Saliency filter: keep only text the user is actually looking at, and
+    // drop peripheral chrome — the menu bar, browser tab/address bar,
+    // sidebars, and recommendation thumbnails. That peripheral text is the
+    // "mixed jumbo" that makes the LLM hallucinate activities the user never
+    // did (e.g. a MakerWorld tile sitting in YouTube's sidebar). Each Vision
+    // observation carries a normalized boundingBox (origin bottom-left, so
+    // y≈1 is the top of the screen) and a per-candidate confidence.
+    //
+    // Tunable without recompiling: set CCUBE_OCR_SALIENCY=0 to disable, or
+    // override any threshold via CCUBE_OCR_{TOP,BOTTOM,LEFT,RIGHT,MINCONF}.
+    let saliency = env_f64("CCUBE_OCR_SALIENCY", 1.0) != 0.0;
+    let drop_top = env_f64("CCUBE_OCR_TOP", 0.94); // menu bar + tabs live above
+    let drop_bottom = env_f64("CCUBE_OCR_BOTTOM", 0.03); // dock / status bar
+    let drop_right = env_f64("CCUBE_OCR_RIGHT", 0.82); // sidebars / rec rails
+    let drop_left = env_f64("CCUBE_OCR_LEFT", 0.04); // nav rails
+    let min_conf = env_f64("CCUBE_OCR_MINCONF", 0.30) as f32;
+
+    let mut kept = Vec::with_capacity(count);
+    let mut all = Vec::with_capacity(count);
     for i in 0..count {
         let observation: *mut Object = msg_send![results, objectAtIndex: i];
         if observation.is_null() {
             continue;
         }
-
-        // Get top 1 candidate
         let candidates: *mut Object = msg_send![observation, topCandidates: 1usize];
         if candidates.is_null() {
             continue;
         }
-
         let candidate_count: usize = msg_send![candidates, count];
-        if candidate_count > 0 {
-            let candidate: *mut Object = msg_send![candidates, objectAtIndex: 0usize];
-            let string: *mut Object = msg_send![candidate, string];
-            if let Some(s) = nsstring_to_string(string) {
-                if !s.is_empty() {
-                    text_parts.push(s);
-                }
-            }
+        if candidate_count == 0 {
+            continue;
+        }
+        let candidate: *mut Object = msg_send![candidates, objectAtIndex: 0usize];
+        let string: *mut Object = msg_send![candidate, string];
+        let s = match nsstring_to_string(string) {
+            Some(s) if !s.is_empty() => s,
+            _ => continue,
+        };
+        all.push(s.clone());
+
+        if !saliency {
+            kept.push(s);
+            continue;
+        }
+        let conf: f32 = msg_send![candidate, confidence];
+        let bbox: CGRect = msg_send![observation, boundingBox];
+        let cx = bbox.origin.x + bbox.size.width / 2.0;
+        let cy = bbox.origin.y + bbox.size.height / 2.0;
+        if conf >= min_conf
+            && cy <= drop_top
+            && cy >= drop_bottom
+            && cx <= drop_right
+            && cx >= drop_left
+        {
+            kept.push(s);
         }
     }
 
-    let text = text_parts.join("\n");
+    // If filtering removed everything (e.g. a fullscreen video with no body
+    // text), fall back to the raw text rather than returning nothing.
+    let text = if kept.is_empty() { all.join("\n") } else { kept.join("\n") };
     let _: () = msg_send![request, release];
     let _: () = msg_send![handler, release];
     Ok(text)
     }
+}
+
+/// Read an f64 from an env var, or a default. Lets the saliency thresholds be
+/// tuned against real screens without recompiling.
+fn env_f64(key: &str, default: f64) -> f64 {
+    std::env::var(key).ok().and_then(|v| v.parse().ok()).unwrap_or(default)
 }
 
 /// Convert an NSString* to a Rust String.

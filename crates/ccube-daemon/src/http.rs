@@ -960,10 +960,10 @@ fn extract_json(text: &str) -> String {
     fixed
 }
 
-/// One numbered line of event context for an LLM prompt. The on-screen text
-/// is foregrounded and given generously (it holds the real project/repo/file/
-/// topic names the label must use); the vision line is a brief fallback hint
-/// for non-text screens (videos, images).
+/// One numbered line of event context for an LLM prompt. Vision leads — it
+/// looks at the rendered screen and reports the salient, focused content —
+/// followed by the (now saliency-filtered, so reliable) on-screen text, which
+/// holds the specific project/repo/file/topic names.
 fn format_event_line(n: Option<usize>, event: &ccube_core::db::EventRow) -> String {
     let time = chrono::DateTime::from_timestamp_millis(event.ts)
         .map(|t| t.with_timezone(&chrono::Local).format("%H:%M").to_string())
@@ -979,20 +979,20 @@ fn format_event_line(n: Option<usize>, event: &ccube_core::db::EventRow) -> Stri
         .filter(|t| !t.is_empty() && *t != "-")
         .map(|t| format!(" \u{201c}{t}\u{201d}"))
         .unwrap_or_default();
-    let screen = event
-        .ocr_text
-        .as_deref()
-        .filter(|t| !t.is_empty())
-        .map(|t| format!(" — on screen: {}", &t[..t.floor_char_boundary(300)]))
-        .unwrap_or_default();
     let vision = event
         .vision_desc
         .as_deref()
         .filter(|d| !d.is_empty())
-        .map(|d| format!(" [{d}]"))
+        .map(|d| format!(" — {d}"))
+        .unwrap_or_default();
+    let screen = event
+        .ocr_text
+        .as_deref()
+        .filter(|t| !t.is_empty())
+        .map(|t| format!(" | on screen: {}", &t[..t.floor_char_boundary(300)]))
         .unwrap_or_default();
     let prefix = n.map(|n| format!("{n}. ")).unwrap_or_else(|| "- ".to_string());
-    format!("{prefix}[{time}] {app}{title} ({dur}){screen}{vision}")
+    format!("{prefix}[{time}] {app}{title} ({dur}){vision}{screen}")
 }
 
 /// One activity the holistic segmentation carved out of a list of events.
