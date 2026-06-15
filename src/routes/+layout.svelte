@@ -2,6 +2,7 @@
   import '../app.css';
   import Rail from '$components/Rail.svelte';
   import Rhythm from '$components/Rhythm.svelte';
+  import TimelineItems from '$components/TimelineItems.svelte';
   import { activeView, daemonOnline, historyEvents, loading, error, llmConfig, fetchLlmConfig, saveLlmConfig, summaries, summarizing, fetchSummaries, triggerSummarize } from '$lib/stores';
   import { rhythmReport, fetchRhythm, llmHealth, fetchLlmHealth } from '$lib/stores';
   import { api } from '$lib/api';
@@ -176,6 +177,7 @@
     if (e.kind === 'idle_start') return 'Away';
     return e.app ?? e.kind;
   }
+
 
   // Time range navigation
   let viewMode: 'day' | 'week' | 'month' = 'day';
@@ -556,6 +558,7 @@
 
     {#if $activeView === 'history'}
       <!-- ==================== HISTORY VIEW ==================== -->
+
       <h1 class="heading">History</h1>
       <div class="bar">
         <div class="datenav">
@@ -594,25 +597,7 @@
                 <span class="tl-header__count">{ungroupedEvents.length}</span>
               </div>
               <div class="tl-items">
-                {#each ungroupedEvents as event (event.id)}
-                  <div class="tl-item"
-                    class:dragging-source={isDragging && dragState?.event.id === event.id}
-                    on:click={() => openEvent(event)}
-                    on:keydown={(e) => { if (e.key === 'Enter') openEvent(event); }}
-                    role="button"
-                    tabindex="0"
-                  >
-                    <span class="tl-item__bullet">·</span>
-                    <span class="tl-item__app" class:away={event.kind === 'idle_start'}>{eventLabel(event)}</span>
-                    <span class="tl-item__title">– {cleanDesc(event.llm_desc, cleanDesc(event.vision_desc, event.title))}</span>
-                    {#if event.duration_ms}
-                      <span class="tl-item__dur">{formatDuration(event.duration_ms)}</span>
-                    {/if}
-                    {#if event.kind === 'app_focus'}
-                      <span class="tl-item__handle" class:active-drag={isDragging && dragState?.event.id === event.id} role="button" tabindex="-1" on:mousedown={(e) => startDrag(e, event, null)} on:click|stopPropagation title="Drag into a session">≡</span>
-                    {/if}
-                  </div>
-                {/each}
+                <TimelineItems events={ungroupedEvents} fromSessionId={null} {isDragging} draggingId={dragState?.event.id ?? null} onOpen={openEvent} onStartDrag={startDrag} />
               </div>
             </div>
           </div>
@@ -671,39 +656,9 @@
 
                 {#if !collapsedSessions.has(group.id)}
                   <div class="tl-items">
-                    {#each group.events as event (event.id)}
-                      <div class="tl-item"
-                        class:dragging-source={isDragging && dragState?.event.id === event.id}
-                        on:click={() => openEvent(event)}
-                        on:keydown={(e) => { if (e.key === 'Enter') openEvent(event); }}
-                        role="button"
-                        tabindex="0"
-                      >
-                        <span class="tl-item__bullet">·</span>
-                        <span class="tl-item__app" class:away={event.kind === 'idle_start'}>{eventLabel(event)}</span>
-                        <span class="tl-item__title">– {cleanDesc(event.llm_desc, cleanDesc(event.vision_desc, event.title))}</span>
-                        {#if event.duration_ms}
-                          <span class="tl-item__dur">{formatDuration(event.duration_ms)}</span>
-                        {/if}
-                        <span class="tl-item__handle" class:active-drag={isDragging && dragState?.event.id === event.id} role="button" tabindex="-1" on:mousedown={(e) => startDrag(e, event, group.id)} on:click|stopPropagation title="Drag to another group">≡</span>
-                      </div>
-                    {/each}
+                    <TimelineItems events={group.events} fromSessionId={group.id} {isDragging} draggingId={dragState?.event.id ?? null} onOpen={openEvent} onStartDrag={startDrag} />
                     {#if group.open}
-                      {#each ungroupedEvents as event (event.id)}
-                        <div class="tl-item tl-item--pending"
-                          on:click={() => openEvent(event)}
-                          on:keydown={(e) => { if (e.key === 'Enter') openEvent(event); }}
-                          role="button"
-                          tabindex="0"
-                        >
-                          <span class="tl-item__bullet">·</span>
-                          <span class="tl-item__app" class:away={event.kind === 'idle_start'}>{eventLabel(event)}</span>
-                          <span class="tl-item__title">– {cleanDesc(event.llm_desc, cleanDesc(event.vision_desc, event.title))}</span>
-                          {#if event.duration_ms}
-                            <span class="tl-item__dur">{formatDuration(event.duration_ms)}</span>
-                          {/if}
-                        </div>
-                      {/each}
+                      <TimelineItems events={ungroupedEvents} fromSessionId={null} pending={true} {isDragging} draggingId={dragState?.event.id ?? null} onOpen={openEvent} onStartDrag={startDrag} />
                     {/if}
                   </div>
                 {/if}
@@ -1019,7 +974,7 @@
 
   .tl-group {
     display: grid;
-    grid-template-columns: 56px 1fr;
+    grid-template-columns: 68px 1fr;
     margin-bottom: 8px;
     border-radius: var(--r-panel);
     transition: background var(--t-fast) var(--ease);
@@ -1032,28 +987,46 @@
     border-radius: var(--r-panel);
   }
 
+  /* Left rail: time over a dot, with a continuous line linking the dots so
+     the day reads as one timeline. */
   .tl-gutter {
+    position: relative;
     display: flex;
     flex-direction: column;
-    align-items: flex-end;
-    min-width: 64px;
-    padding-right: 16px;
-    padding-top: 10px;
+    align-items: center;
+    padding-top: 12px;
+    gap: 6px;
   }
 
   .tl-gutter__time {
     color: var(--ink-soft);
-    font-size: 12px;
+    font-size: 11px;
     white-space: nowrap;
+    font-variant-numeric: tabular-nums;
   }
 
   .tl-gutter__dot {
-    width: 10px;
-    height: 10px;
+    width: 11px;
+    height: 11px;
     border-radius: 50%;
     background: var(--brand-orange);
-    margin-top: 8px;
     box-shadow: 0 0 0 3px rgba(241, 106, 1, 0.15);
+    position: relative;
+    z-index: 1;
+  }
+
+  /* The connecting line runs from below each dot down to the next group's
+     dot (bridging the 8px gap), forming one unbroken rail. */
+  .tl-group:not(:last-child) .tl-gutter::after {
+    content: '';
+    position: absolute;
+    top: 42px;
+    bottom: -8px;
+    left: 50%;
+    transform: translateX(-50%);
+    width: 2px;
+    background: var(--divider);
+    z-index: 0;
   }
 
   .tl-gutter__dot.distraction {
@@ -1205,23 +1178,6 @@
     to { opacity: 1; transform: translateY(0); }
   }
 
-  .tl-item {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 6px 10px;
-    border-radius: 6px;
-    font-size: 14px;
-    color: var(--ink);
-    transition: background var(--t-fast) var(--ease);
-    cursor: pointer;
-  }
-
-  .tl-item:hover { background: var(--row-hover); }
-
-  .tl-item__bullet { color: var(--ink-faint); font-size: 16px; }
-  .tl-item__app { font-weight: 600; }
-
   /* The open (live) session */
   .tl-header__now {
     font-size: 10px;
@@ -1235,58 +1191,11 @@
     cursor: default;
   }
 
-  .tl-item--pending { opacity: 0.55; }
-
-  /* Away rows read as seams, not activities */
-  .tl-item__app.away,
+  /* Away rows read as seams, not activities (flat timeline fallback) */
   .tl-app.away {
     font-weight: 400;
     font-style: italic;
     color: var(--ink-faint);
-  }
-
-  .tl-item__title {
-    color: var(--ink-soft);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    flex: 1;
-    min-width: 0;
-  }
-
-  .tl-item__dur {
-    color: var(--ink-faint);
-    font-size: 12px;
-    flex-shrink: 0;
-  }
-
-  .tl-item__handle {
-    color: var(--ink-faint);
-    cursor: grab;
-    font-size: 16px;
-    flex-shrink: 0;
-    padding: 2px 6px;
-    border-radius: 4px;
-    transition: background var(--t-fast) var(--ease);
-    user-select: none;
-    margin-left: auto;
-  }
-
-  .tl-item__handle:hover {
-    background: var(--paper-panel);
-    color: var(--ink-soft);
-  }
-
-  .tl-item__handle.active-drag {
-    background: var(--brand-orange);
-    color: var(--on-orange);
-  }
-
-  /* Source event dims while being dragged */
-  .tl-item.dragging-source {
-    opacity: 0.35;
-    outline: 2px dashed var(--brand-orange);
-    outline-offset: -2px;
   }
 
   /* Floating chip that follows cursor */
