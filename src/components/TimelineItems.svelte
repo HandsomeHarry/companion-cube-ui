@@ -70,13 +70,25 @@
   }
 
   $: runs = compactRuns(events);
-  // Keep each group scannable: show a few rows, hide the rest behind a
-  // "… N more" reveal. The live/pending lists pass limit=0 to show all.
+  // Keep each group scannable: collapsed, show the few rows that best
+  // describe the session — the ones the person spent the most time on
+  // (an "Away" seam is deprioritised so it never crowds out real work).
+  // They're shown in time order so the rail still reads top-to-bottom;
+  // "… N more" reveals the full chronological list.
   $: capped = limit > 0 && !showAll && runs.length > limit;
-  $: visibleRuns = capped ? runs.slice(0, limit) : runs;
+  $: visibleRuns = capped
+    ? [...runs]
+        .sort((a, b) => (a.away === b.away ? b.total_ms - a.total_ms : a.away ? 1 : -1))
+        .slice(0, limit)
+        .sort((a, b) => a.events[0].ts - b.events[0].ts)
+    : runs;
   // Count hidden *events* (not rows), so a compacted run hidden below the
   // fold still reports how much activity it represents.
-  $: hiddenCount = runs.slice(visibleRuns.length).reduce((s, r) => s + r.events.length, 0);
+  let hiddenCount = 0;
+  $: {
+    const shown = new Set(visibleRuns.map(r => r.key));
+    hiddenCount = runs.filter(r => !shown.has(r.key)).reduce((s, r) => s + r.events.length, 0);
+  }
 </script>
 
 {#each visibleRuns as run (run.key)}

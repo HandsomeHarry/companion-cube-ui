@@ -1182,6 +1182,13 @@ EVENTS (oldest first). Each shows the real text on screen — mine it for the
 project, repo, file, and topic names:
 {events}
 {ongoing}
+The on-screen text is a raw capture and includes BACKGROUND NOISE: other
+browser tabs, sidebars, recommended/related items, thumbnails, ads,
+autocomplete, and notifications. Name only what the person was actually
+focused on. A name that shows up in just ONE event is almost certainly
+background — ignore it. Trust only what recurs across several events or fills
+the screen. Never invent an activity from a single stray mention.
+
 Group consecutive events into a SMALL number of substantial activities —
 think 3 to 6 for a whole work session, not dozens. A person working on
 something dips into messages, looks things up, and watches a video, then

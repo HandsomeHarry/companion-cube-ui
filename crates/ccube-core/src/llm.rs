@@ -314,7 +314,9 @@ pub fn vision_classify(png_bytes: &[u8]) -> Result<String, LlmError> {
         .ok()
         .filter(|t| !t.is_empty());
 
-    let prompt = r#"Look at this screenshot. Name the SPECIFIC thing the user is working on or watching — read the real names visible on screen (project/repo/file names, page or video titles, the actual topic) and use them. Name the subject, don't just describe the layout.
+    let prompt = r#"Look at this screenshot. Focus ONLY on the main, active content — the window or video the user is actually engaged with. IGNORE sidebars, recommendation rails, thumbnails of other content, ads, other browser tabs, and notifications; those are background, not what the user is doing.
+
+Name the SPECIFIC thing in that foreground content — read its real names (project/repo/file names, the page or video title, the actual topic) and use them. Name the subject, don't describe the layout.
 Good: "editing run_summarize in the Companion Cube repo", "watching a keyboard review on YouTube", "reading the Cold War Wikipedia article"
 Bad: "viewing code in an editor", "looking at a web page"
 
