@@ -506,11 +506,14 @@ async fn capture_loop(state: &AppState, cancel: CancellationToken) -> Result<()>
                                 .is_none_or(|&(_, prev_ts)| ts - prev_ts > 5_000);
                             if prev_long_enough {
                                 let data_dir = state.data_root.data_dir.clone();
+                                let event_app = app.unwrap_or("").to_string();
                                 tokio::spawn(async move {
                                     // Let the new window finish rendering
                                     // before we photograph it.
                                     tokio::time::sleep(Duration::from_secs(2)).await;
-                                    if let Err(e) = run_ocr_for_event(&data_dir, row_id).await {
+                                    if let Err(e) =
+                                        run_ocr_for_event(&data_dir, row_id, &event_app).await
+                                    {
                                         tracing::warn!(error = %e, event_id = row_id, "OCR failed");
                                     }
                                 });
@@ -678,8 +681,9 @@ mod tests {
 /// Capture a screenshot, run OCR + vision classification, and store results
 /// against a completed event. Uses spawn_blocking because both capture_screenshot,
 /// OCR engine, and vision model inference are synchronous.
-async fn run_ocr_for_event(data_dir: &Path, event_id: i64) -> Result<()> {
+async fn run_ocr_for_event(data_dir: &Path, event_id: i64, event_app: &str) -> Result<()> {
     let data_dir = data_dir.to_path_buf();
+    let event_app = event_app.to_string();
     let (ocr_result, vision_result) = tokio::task::spawn_blocking(move || {
         // Without permission the capture throws an uncatchable ObjC
         // exception that would abort the whole daemon — preflight first.
@@ -687,6 +691,22 @@ async fn run_ocr_for_event(data_dir: &Path, event_id: i64) -> Result<()> {
         if !ccube_capture::macos::screen_permission_now() {
             anyhow::bail!("screen recording permission not granted");
         }
+
+        // The screenshot is delayed 2s so the window can render; if the user
+        // switched apps in that window, the screen now shows a DIFFERENT app
+        // than this event represents. Attaching its OCR/vision here is the
+        // cause of "WeChat — browsing a US visa site". Better no description
+        // than a confidently wrong one: skip when the foreground has moved on.
+        #[cfg(target_os = "macos")]
+        if !event_app.is_empty()
+            && let Some(now_app) = ccube_capture::macos::frontmost_app()
+            && now_app != event_app
+        {
+            anyhow::bail!(
+                "foreground changed ({event_app} -> {now_app}); skipping mislabeled capture"
+            );
+        }
+
         let png = ccube_capture::capture_screenshot()
             .context("screenshot capture failed")?;
 

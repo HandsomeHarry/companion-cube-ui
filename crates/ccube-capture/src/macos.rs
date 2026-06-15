@@ -461,6 +461,14 @@ unsafe fn current_frontmost_app() -> Option<String> {
     if name.is_empty() { None } else { Some(name) }
 }
 
+/// The app currently in the foreground. Thread-safe (osascript subprocess).
+/// Used to confirm a delayed screenshot still belongs to the event it will be
+/// attached to — fast app-switching otherwise mislabels one app's screen as
+/// another's.
+pub fn frontmost_app() -> Option<String> {
+    unsafe { current_frontmost_app() }
+}
+
 unsafe fn get_frontmost_pid() -> Option<i32> {
     // NSWorkspace.frontmostApplication is main-thread-only.
     // Use osascript subprocess — thread-safe.

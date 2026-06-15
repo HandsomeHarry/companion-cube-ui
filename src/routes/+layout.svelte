@@ -351,36 +351,16 @@
     } catch {}
   }
 
-  // Open a link/file based on event data
+  // Open an event's source only when we have a REAL captured link. We never
+  // guess a URL from OCR text: OCR sees every URL on screen (ads, other tabs,
+  // sidebars) and garbles them (truncation, character errors), so clicking
+  // used to open wrong/broken pages like "https://www.usvisascheduli.../".
+  // A captured title that is itself a full URL is the only trustworthy source;
+  // otherwise the row is informational and a click does nothing.
   function openEvent(event: EventRow) {
-    const title = event.title ?? '';
-    const app = event.app ?? '';
-
-    // If title looks like a URL, open it
-    if (/^https?:\/\//i.test(title)) {
+    const title = (event.title ?? '').trim();
+    if (/^https?:\/\/\S+$/i.test(title)) {
       openUrl(title);
-      return;
-    }
-    // If it's a browser, try OCR text for a URL
-    if (/brave|chrome|safari|firefox|edge/i.test(app) && event.ocr_text) {
-      const urlMatch = event.ocr_text.match(/https?:\/\/[^\s]+/);
-      if (urlMatch) {
-        openUrl(urlMatch[0]);
-        return;
-      }
-    }
-    // For files (Word, etc) — title is the filename, we can try to open it
-    if (/\.\w{2,4}$/.test(title) && title.length < 200) {
-      // Could search for the file, but for now just show a toast
-      // TODO: implement file opening via Tauri dialog
-    }
-    // For URLs in OCR text
-    if (event.ocr_text) {
-      const urlMatch = event.ocr_text.match(/https?:\/\/[^\s]+/);
-      if (urlMatch) {
-        openUrl(urlMatch[0]);
-        return;
-      }
     }
   }
 
