@@ -903,7 +903,7 @@ const MAX_SESSION_GAP_MS: i64 = SESSION_AFK_MS;
 /// the through-line of a work session and groups coarsely (output is just
 /// labels + index lists, so it stays reliable); a whole-day segment is
 /// chunked at this size and each chunk continues the previous activity.
-const SEGMENT_CHUNK: usize = 30;
+const SEGMENT_CHUNK: usize = 20;
 
 /// Split a time-ordered event list into segments at break markers
 /// (idle_start timestamps) and at long gaps. Sessions never span a segment
@@ -960,31 +960,39 @@ fn extract_json(text: &str) -> String {
     fixed
 }
 
-/// One numbered line of event context for an LLM prompt.
+/// One numbered line of event context for an LLM prompt. The on-screen text
+/// is foregrounded and given generously (it holds the real project/repo/file/
+/// topic names the label must use); the vision line is a brief fallback hint
+/// for non-text screens (videos, images).
 fn format_event_line(n: Option<usize>, event: &ccube_core::db::EventRow) -> String {
     let time = chrono::DateTime::from_timestamp_millis(event.ts)
         .map(|t| t.with_timezone(&chrono::Local).format("%H:%M").to_string())
         .unwrap_or_default();
     let app = event.app.as_deref().unwrap_or("-");
-    let title = event.title.as_deref().unwrap_or("-");
     let dur = event
         .duration_ms
         .map(|d| format!("{}s", d / 1000))
         .unwrap_or_else(|| "?s".to_string());
-    let ocr = event
+    let title = event
+        .title
+        .as_deref()
+        .filter(|t| !t.is_empty() && *t != "-")
+        .map(|t| format!(" \u{201c}{t}\u{201d}"))
+        .unwrap_or_default();
+    let screen = event
         .ocr_text
         .as_deref()
         .filter(|t| !t.is_empty())
-        .map(|t| format!(" | Screen: {}", &t[..t.floor_char_boundary(200)]))
+        .map(|t| format!(" — on screen: {}", &t[..t.floor_char_boundary(300)]))
         .unwrap_or_default();
     let vision = event
         .vision_desc
         .as_deref()
         .filter(|d| !d.is_empty())
-        .map(|d| format!(" | Vision: {}", d))
+        .map(|d| format!(" [{d}]"))
         .unwrap_or_default();
     let prefix = n.map(|n| format!("{n}. ")).unwrap_or_else(|| "- ".to_string());
-    format!("{prefix}[{time}] {app} – {title} ({dur}){ocr}{vision}")
+    format!("{prefix}[{time}] {app}{title} ({dur}){screen}{vision}")
 }
 
 /// One activity the holistic segmentation carved out of a list of events.
@@ -1104,16 +1112,30 @@ fn try_parse_segments(json: &str, n: usize) -> Option<Vec<Activity>> {
 
 /// Label contract shared by every grouping prompt. Labels name the *purpose
 /// with its subject*, drawn from screen content — never the bare app category.
-const LABEL_SPEC: &str = r#"A label names the PURPOSE and its concrete SUBJECT, taken from what is on
-screen — not the app name. Use a "<A> while <B>" label when the person is
-genuinely doing two things at once.
-Good:
-  "terminal — working on companion cube"
-  "browsing dieter rams design rules and projects"
-  "working on history essay while watching history videos and reading papers"
-Bad (never do this — these name the tool or activity type, not the subject):
+const LABEL_SPEC: &str = r#"A label says what the person is actually WORKING ON or TOWARD — the specific
+project, topic, or goal, named the way THEY would name it. Read the real nouns
+in the on-screen text: repo and file names, window and page titles, terminal
+output, document names, video and article titles. Use those exact names.
+Infer the underlying project — do NOT describe what is visually on the screen.
+
+Good (names the project/goal):
+  "working on Companion Cube — grouping engine"
+  "researching Dieter Rams' design principles"
+  "writing the Cold War history essay while watching documentaries"
+Bad — NEVER do this; these narrate the screen or name the tool instead of the
+work, which is useless to the person later:
+  "analyzing technical documentation/code snippets in chat"
+  "viewing a web page with multiple panels and code"
   "mixed work session involving terminal and browsing"
-  "web browsing", "using Brave Browser", "general system interaction""#;
+  "web browsing", "using Brave Browser", "general system interaction"
+
+For code or terminal screens, name the repository, branch, or file in view
+(e.g. "Companion Cube — grouping engine"), never "debugging code" or
+"software development". For a webpage or video, name its actual title or topic.
+
+Keep it short: 3 to 8 words. Never hedge ("likely", "appears to", "related
+to"). Use a "<A> while <B>" label only when two genuinely separate goals run
+at once."#;
 
 /// Holistic segmentation prompt: partition a list of events into coherent
 /// activities in one pass. Seeing all events at once (instead of greedy
@@ -1154,9 +1176,10 @@ fn build_segment_prompt(
     };
 
     format!(
-        r#"You organize a person's computer activity into a timeline of meaningful activities.
+        r#"You organize a person's computer activity into a timeline of meaningful activities, and name each by the actual project or goal they are pursuing.
 
-EVENTS (oldest first), each with on-screen text and a vision description:
+EVENTS (oldest first). Each shows the real text on screen — mine it for the
+project, repo, file, and topic names:
 {events}
 {ongoing}
 Group consecutive events into a SMALL number of substantial activities —
@@ -1166,14 +1189,13 @@ returns; all of that is ONE activity, named by the main task. A brief
 detour (one or two events, a couple of minutes) is part of the activity
 around it — never its own activity. Only start a new activity when the
 person clearly changes what they are doing and stays there for a while.
-When two threads genuinely run together, name them as "<A> while <B>".
 
 {label_spec}
 {corrections}
 Reply with ONLY this JSON — every event number assigned to exactly one
 activity, activities in order (oldest first):
 {{"activities": [
-  {{"label": "<purpose — subject>", "distraction": <true|false>, "events": [1,2,3]}}
+  {{"label": "<the project or goal, named specifically>", "distraction": <true|false>, "events": [1,2,3]}}
 ]}}"#,
         events = numbered.join("\n"),
         ongoing = ongoing_section,

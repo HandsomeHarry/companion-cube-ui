@@ -314,8 +314,12 @@ pub fn vision_classify(png_bytes: &[u8]) -> Result<String, LlmError> {
         .ok()
         .filter(|t| !t.is_empty());
 
-    let prompt = r#"Look at this screenshot. What is the user doing? Reply in exactly this JSON format:
-{"activity": "short description", "category": "coding|writing|browsing|communication|media|design|gaming|system|other", "is_distraction": true or false}
+    let prompt = r#"Look at this screenshot. Name the SPECIFIC thing the user is working on or watching — read the real names visible on screen (project/repo/file names, page or video titles, the actual topic) and use them. Name the subject, don't just describe the layout.
+Good: "editing run_summarize in the Companion Cube repo", "watching a keyboard review on YouTube", "reading the Cold War Wikipedia article"
+Bad: "viewing code in an editor", "looking at a web page"
+
+Reply in exactly this JSON format:
+{"activity": "specific subject, 3-10 words", "category": "coding|writing|browsing|communication|media|design|gaming|system|other", "is_distraction": true or false}
 
 Respond with ONLY the JSON object, no other text."#;
 
