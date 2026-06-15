@@ -553,10 +553,15 @@ pub fn update_event_llm_desc(conn: &Connection, event_id: i64, desc: &str) -> Re
 
 /// Delete unpinned sessions in a range and detach their events, so a full
 /// organize pass can regroup them. Pinned sessions and their events are
-/// untouched. Returns the number of sessions deleted.
+/// untouched. Also clears each detached event's `llm_desc`: those are stale
+/// summarize-era descriptions (the holistic engine no longer writes them),
+/// and clearing them lets the UI fall back to the fresh per-event
+/// `vision_desc` instead of showing a wrong cached line. `vision_desc` and
+/// `ocr_text` are the raw capture and are kept (they can't be regenerated for
+/// past events). Returns the number of sessions deleted.
 pub fn clear_unpinned_sessions(conn: &Connection, range_key: &str) -> Result<u64> {
     conn.execute(
-        "UPDATE events SET session_id = NULL WHERE session_id IN
+        "UPDATE events SET session_id = NULL, llm_desc = NULL WHERE session_id IN
            (SELECT id FROM sessions WHERE range_key = ?1 AND pinned = 0)",
         [range_key],
     )?;
@@ -1152,12 +1157,15 @@ mod tests {
         let sid = create_session(&conn, "day:x", "One", 1000, 1000, false, "llm", false).unwrap();
         assign_event_session(&conn, e1, Some(sid)).unwrap();
         update_event_llm_desc(&conn, e1, "writing code").unwrap();
+        update_event_vision(&conn, e1, "viewing terminal").unwrap();
 
         assert_eq!(clear_unpinned_sessions(&conn, "day:x").unwrap(), 1);
         let ev = query_recent_events(&conn, 0).unwrap();
         assert_eq!(ev[0].session_id, None);
-        // description survives reorganization
-        assert_eq!(ev[0].llm_desc.as_deref(), Some("writing code"));
+        // Stale summarize-era llm_desc is cleared on reorganize...
+        assert_eq!(ev[0].llm_desc, None);
+        // ...but the raw per-event vision capture is kept.
+        assert_eq!(ev[0].vision_desc.as_deref(), Some("viewing terminal"));
     }
 
     #[test]
