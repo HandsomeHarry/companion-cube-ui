@@ -11,8 +11,14 @@
   export let draggingId: number | null = null;
   export let onOpen: (e: EventRow) => void;
   export let onStartDrag: (ev: MouseEvent, e: EventRow, from: number | null) => void;
+  /** Show at most this many rows, with a "… N more" reveal. 0 = show all
+      (used for the live/pending lists, which are short and current). */
+  export let limit = 3;
 
   interface Run { key: string; label: string; away: boolean; events: EventRow[]; total_ms: number; rep: EventRow; }
+
+  // Whether this list is fully expanded past `limit`.
+  let showAll = false;
 
   // Per-list expansion of compacted runs.
   let expanded = new Set<string>();
@@ -64,9 +70,16 @@
   }
 
   $: runs = compactRuns(events);
+  // Keep each group scannable: show a few rows, hide the rest behind a
+  // "… N more" reveal. The live/pending lists pass limit=0 to show all.
+  $: capped = limit > 0 && !showAll && runs.length > limit;
+  $: visibleRuns = capped ? runs.slice(0, limit) : runs;
+  // Count hidden *events* (not rows), so a compacted run hidden below the
+  // fold still reports how much activity it represents.
+  $: hiddenCount = runs.slice(visibleRuns.length).reduce((s, r) => s + r.events.length, 0);
 </script>
 
-{#each runs as run (run.key)}
+{#each visibleRuns as run (run.key)}
   {#if run.events.length === 1}
     <div class="tl-item"
       class:tl-item--pending={pending}
@@ -118,6 +131,12 @@
     {/if}
   {/if}
 {/each}
+
+{#if capped}
+  <button class="tl-more" on:click={() => (showAll = true)}>… {hiddenCount} more</button>
+{:else if limit > 0 && showAll && runs.length > limit}
+  <button class="tl-more" on:click={() => (showAll = false)}>show less</button>
+{/if}
 
 <style>
   .tl-item {
@@ -221,4 +240,18 @@
     outline: 2px dashed var(--brand-orange);
     outline-offset: -2px;
   }
+
+  /* "… N more" / "show less" reveal under a truncated group */
+  .tl-more {
+    margin: 2px 0 2px 28px;
+    padding: 3px 8px;
+    border: none;
+    background: none;
+    color: var(--ink-soft);
+    font-size: 13px;
+    cursor: pointer;
+    border-radius: 6px;
+    transition: background var(--t-fast) var(--ease);
+  }
+  .tl-more:hover { background: var(--row-hover); color: var(--ink); }
 </style>

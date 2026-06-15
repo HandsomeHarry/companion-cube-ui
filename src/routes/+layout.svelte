@@ -597,7 +597,7 @@
                 <span class="tl-header__count">{ungroupedEvents.length}</span>
               </div>
               <div class="tl-items">
-                <TimelineItems events={ungroupedEvents} fromSessionId={null} {isDragging} draggingId={dragState?.event.id ?? null} onOpen={openEvent} onStartDrag={startDrag} />
+                <TimelineItems events={ungroupedEvents} fromSessionId={null} limit={0} {isDragging} draggingId={dragState?.event.id ?? null} onOpen={openEvent} onStartDrag={startDrag} />
               </div>
             </div>
           </div>
@@ -658,7 +658,7 @@
                   <div class="tl-items">
                     <TimelineItems events={group.events} fromSessionId={group.id} {isDragging} draggingId={dragState?.event.id ?? null} onOpen={openEvent} onStartDrag={startDrag} />
                     {#if group.open}
-                      <TimelineItems events={ungroupedEvents} fromSessionId={null} pending={true} {isDragging} draggingId={dragState?.event.id ?? null} onOpen={openEvent} onStartDrag={startDrag} />
+                      <TimelineItems events={ungroupedEvents} fromSessionId={null} pending={true} limit={0} {isDragging} draggingId={dragState?.event.id ?? null} onOpen={openEvent} onStartDrag={startDrag} />
                     {/if}
                   </div>
                 {/if}
