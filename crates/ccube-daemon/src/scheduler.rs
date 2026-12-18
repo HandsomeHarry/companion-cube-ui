@@ -1,3 +1,4 @@
+use ccube_core::nudge;
 use ccube_core::agents::{curator, reflector};
 use ccube_core::{agents::detector, briefing, db, eval};
 use chrono::{Datelike, Timelike};
@@ -103,10 +104,10 @@ async fn run_detector(state: &AppState, trigger: &str) {
     let mem = state.memory_snapshot();
     // The open session's label is the user's inferred intention — the
     // reference point that makes "drift" decidable.
-    let current_activity = db::get_open_session(&conn, &crate::http::day_range_key(now_ms))
+    let open_session = db::get_open_session(&conn, &crate::http::day_range_key(now_ms))
         .ok()
-        .flatten()
-        .map(|s| s.label);
+        .flatten();
+    let current_activity = open_session.as_ref().map(|s| s.label.clone());
     let briefing = briefing::build_v2(
         now_ms,
         &events,
@@ -191,24 +192,35 @@ async fn run_detector(state: &AppState, trigger: &str) {
         }
     }
 
-    // Send notification on Nudge (unless snoozed from the tray — the
-    // decision is still recorded above either way)
-    if output.decision == briefing::DetectorDecision::Nudge
-        && let Some(ref msg) = output.nudge_message
-    {
-        let snooze_until = state
-            .snooze_until_ms
-            .load(std::sync::atomic::Ordering::Relaxed);
-        if now_ms < snooze_until {
-            tracing::info!(
-                snooze_remaining_s = (snooze_until - now_ms) / 1000,
-                "nudge suppressed (snoozed from tray)"
-            );
-        } else if let Some(id) = decision_id {
-            crate::notify::send_nudge(id, msg);
-        } else {
-            tracing::warn!("nudge triggered but no decision_id available, skipping notification");
+    // Pace the card: the pacer decides whether this drift interrupts the
+    // user. The decision is recorded above either way, so History and
+    // corrections stay complete while cards are held back.
+    match output.decision {
+        briefing::DetectorDecision::Nudge => {
+            let (Some(msg), Some(id)) = (output.nudge_message.as_deref(), decision_id) else {
+                tracing::warn!("nudge without message or decision_id, skipping card");
+                return;
+            };
+            let intention = open_session.map(|s| nudge::Intention {
+                session_id: s.id,
+                label: s.label,
+            });
+            let shown = state.pacer().on_drift(now_ms, id, msg, intention).cloned();
+            match shown {
+                Ok(card) => {
+                    tracing::info!(decision_id = id, kind = ?card.kind, "showing nudge card");
+                    state.send_ui(crate::tray::UserEvent::ShowCard(card));
+                }
+                Err(hold) => tracing::info!(decision_id = id, ?hold, "nudge card held back"),
+            }
         }
+        briefing::DetectorDecision::Silent => {
+            if state.pacer().on_focused() {
+                tracing::info!("back on track, closing nudge card");
+                state.send_ui(crate::tray::UserEvent::CloseCard);
+            }
+        }
+        briefing::DetectorDecision::Vault => {}
     }
 }
 

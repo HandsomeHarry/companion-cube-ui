@@ -665,6 +665,59 @@ pub fn prune_decisions(conn: &Connection, before_ts: i64) -> Result<u64> {
 }
 
 // ---------------------------------------------------------------------------
+// Vault — distractions parked from a nudge card
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct VaultRow {
+    pub id: i64,
+    pub ts: i64,
+    pub decision_id: Option<i64>,
+    pub app: String,
+    pub title: Option<String>,
+    pub url: Option<String>,
+}
+
+pub fn insert_vault_item(
+    conn: &Connection,
+    ts: i64,
+    decision_id: Option<i64>,
+    app: &str,
+    title: Option<&str>,
+    url: Option<&str>,
+) -> Result<i64> {
+    conn.execute(
+        "INSERT INTO vault (ts, decision_id, app, title, url) VALUES (?1, ?2, ?3, ?4, ?5)",
+        rusqlite::params![ts, decision_id, app, title, url],
+    )?;
+    Ok(conn.last_insert_rowid())
+}
+
+/// Vault items, newest first.
+pub fn list_vault_items(conn: &Connection, limit: i64) -> Result<Vec<VaultRow>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, ts, decision_id, app, title, url FROM vault ORDER BY ts DESC, id DESC LIMIT ?1",
+    )?;
+    let rows = stmt
+        .query_map([limit], |r| {
+            Ok(VaultRow {
+                id: r.get(0)?,
+                ts: r.get(1)?,
+                decision_id: r.get(2)?,
+                app: r.get(3)?,
+                title: r.get(4)?,
+                url: r.get(5)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+pub fn delete_vault_item(conn: &Connection, id: i64) -> Result<bool> {
+    Ok(conn.execute("DELETE FROM vault WHERE id = ?1", [id])? > 0)
+}
+
+// ---------------------------------------------------------------------------
 // Corrections — status updates + counting (Phase 6)
 // ---------------------------------------------------------------------------
 
@@ -891,6 +944,19 @@ fn init_events_db(data_dir: &Path) -> Result<()> {
         );
         CREATE INDEX IF NOT EXISTS idx_sessions_range ON sessions(range_key);",
     )?;
+    // Vault: distractions the user parked from a nudge card, to come back to
+    // later. `app`/`title`/`url` are what was on screen when they drifted.
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS vault (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            ts          INTEGER NOT NULL,
+            decision_id INTEGER,
+            app         TEXT NOT NULL,
+            title       TEXT,
+            url         TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_vault_ts ON vault(ts);",
+    )?;
     // Migration: add ocr_text column to existing databases
     conn.execute_batch(
         "ALTER TABLE events ADD COLUMN ocr_text TEXT;",
@@ -1114,6 +1180,23 @@ mod tests {
         let s = get_session(&conn, sid).unwrap().unwrap();
         assert_eq!(s.label, "my name");
         assert!(!s.open);
+    }
+
+    #[test]
+    fn test_vault_roundtrip_newest_first() {
+        let dir = TempDir::new().unwrap();
+        init_databases(dir.path()).unwrap();
+        let conn = open_events_db(dir.path()).unwrap();
+
+        let a = insert_vault_item(&conn, 1000, Some(3), "Safari", Some("Cats"), Some("https://x.test")).unwrap();
+        let b = insert_vault_item(&conn, 2000, None, "Steam", None, None).unwrap();
+        let items = list_vault_items(&conn, 10).unwrap();
+        assert_eq!(items.iter().map(|v| v.id).collect::<Vec<_>>(), vec![b, a]);
+        assert_eq!(items[1].url.as_deref(), Some("https://x.test"));
+
+        assert!(delete_vault_item(&conn, a).unwrap());
+        assert!(!delete_vault_item(&conn, a).unwrap());
+        assert_eq!(list_vault_items(&conn, 10).unwrap().len(), 1);
     }
 
     #[test]

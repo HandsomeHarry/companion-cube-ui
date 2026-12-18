@@ -7,7 +7,7 @@ use axum::{
 };
 use ccube_core::agents::{curator, reflector};
 use ccube_core::llm::LlmBackend;
-use ccube_core::{agents::detector, briefing, db, memory, paths::DataRoot};
+use ccube_core::{agents::detector, briefing, db, memory, nudge, paths::DataRoot};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tokio::sync::Notify;
@@ -37,13 +37,29 @@ pub struct AppState {
     pub curator_schedule_hour: u32,
     /// Cached LLM-generated session summaries (auto-refreshed every 5 min).
     pub cached_summaries: Arc<tokio::sync::RwLock<Option<SummariesResponse>>>,
-    /// Epoch-ms until which nudge notifications are suppressed (tray snooze).
-    /// Detection keeps running and decisions are still recorded; only the
-    /// banner is held back. 0 = not snoozed.
-    pub snooze_until_ms: Arc<std::sync::atomic::AtomicI64>,
+    /// Nudge pacing and the card on screen. Shared with the tray (snooze).
+    /// Detection keeps running and decisions are still recorded while
+    /// snoozed; only the card is held back.
+    pub nudges: Arc<std::sync::Mutex<nudge::NudgePacer>>,
+    /// Wakes the main-thread event loop, which owns the card window.
+    pub ui: std::sync::Mutex<tao::event_loop::EventLoopProxy<crate::tray::UserEvent>>,
 }
 
 impl AppState {
+    /// Lock the nudge pacer. A panic while holding it can't leave it in a
+    /// state worse than "maybe one card too many", so poison is ignored.
+    pub fn pacer(&self) -> std::sync::MutexGuard<'_, nudge::NudgePacer> {
+        self.nudges.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Ask the main thread to show or close the card.
+    pub fn send_ui(&self, ev: crate::tray::UserEvent) {
+        let proxy = self.ui.lock().unwrap_or_else(|e| e.into_inner());
+        if proxy.send_event(ev).is_err() {
+            tracing::warn!("event loop gone; card update dropped");
+        }
+    }
+
     /// Load the current memory snapshot from disk.
     ///
     /// Each agent run (detector, curator, reflector, briefing) reads a fresh
@@ -91,10 +107,15 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/summaries", get(get_summaries))
         .route("/summarize", post(run_summarize_handler))
         .route("/rhythm", get(get_rhythm))
+        .route("/nudge/card", get(get_card_handler))
+        .route("/nudge/card/action", post(card_action_handler))
+        .route("/vault", get(list_vault_handler))
+        .route("/vault/{id}", axum::routing::delete(delete_vault_handler))
         .with_state(state);
 
     Router::new()
         .nest("/api", api)
+        .route("/card", get(card_page))
         .fallback(serve_frontend)
         .layer(CorsLayer::permissive())
 }
@@ -1745,6 +1766,8 @@ async fn rename_session_handler(
     if !db::rename_session(&conn, id, &body.label).map_err(ApiError::internal)? {
         return Err(ApiError::internal("rename failed"));
     }
+    // An open card shows this session as the intention; keep it in step.
+    state.pacer().set_intention_label(id, &body.label);
 
     let verdict = format!("group_rename: '{}' renamed to '{}'", old.label, body.label);
     let corr_conn =
@@ -1757,6 +1780,112 @@ async fn rename_session_handler(
         status: "ok".to_string(),
         session_id: id,
     }))
+}
+
+// ---------------------------------------------------------------------------
+// Nudge card + Vault
+// ---------------------------------------------------------------------------
+
+/// GET /card — the page the card window shows. A standalone page, not the
+/// dashboard SPA: the card is tiny and must paint instantly.
+async fn card_page() -> axum::response::Html<&'static str> {
+    axum::response::Html(include_str!("card.html"))
+}
+
+/// GET /nudge/card — the card on screen, or null.
+async fn get_card_handler(State(state): State<Arc<AppState>>) -> Json<Option<nudge::Card>> {
+    Json(state.pacer().card().cloned())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum CardActionKind {
+    Dismiss,
+    Vault,
+    Snooze,
+}
+
+#[derive(Deserialize)]
+struct CardActionRequest {
+    /// The card the user clicked. A click on a card that has since been
+    /// replaced or closed is ignored rather than applied to the new one.
+    decision_id: i64,
+    action: CardActionKind,
+}
+
+#[derive(Serialize)]
+struct CardActionResponse {
+    status: &'static str,
+    vault_id: Option<i64>,
+}
+
+/// POST /nudge/card/action — the user answered the card.
+async fn card_action_handler(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<CardActionRequest>,
+) -> Result<Json<CardActionResponse>, ApiError> {
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let action = match body.action {
+        CardActionKind::Dismiss => nudge::CardAction::Dismiss,
+        CardActionKind::Vault => nudge::CardAction::Vault,
+        CardActionKind::Snooze => nudge::CardAction::Snooze,
+    };
+    let closed = {
+        let mut pacer = state.pacer();
+        if pacer.card().map(|c| c.decision_id) != Some(body.decision_id) {
+            return Ok(Json(CardActionResponse { status: "stale", vault_id: None }));
+        }
+        pacer.on_action(now_ms, action)
+    };
+    state.send_ui(crate::tray::UserEvent::CloseCard);
+    tracing::info!(decision_id = body.decision_id, ?action, "nudge card answered");
+
+    let mut vault_id = None;
+    if let (nudge::CardAction::Vault, Some(card)) = (action, closed) {
+        vault_id = Some(save_drift_to_vault(&state, now_ms, card.decision_id)?);
+    }
+    Ok(Json(CardActionResponse { status: "ok", vault_id }))
+}
+
+/// Park what was on screen when the drift was judged.
+fn save_drift_to_vault(state: &AppState, now_ms: i64, decision_id: i64) -> Result<i64, ApiError> {
+    let conn = db::open_events_db(&state.data_root.data_dir).map_err(ApiError::internal)?;
+    let decision = db::get_decision(&conn, decision_id)
+        .map_err(ApiError::internal)?
+        .ok_or_else(|| ApiError::not_found("decision not found"))?;
+    let b: briefing::Briefing =
+        serde_json::from_str(&decision.briefing_json).map_err(ApiError::internal)?;
+    let now = b.right_now;
+    db::insert_vault_item(
+        &conn,
+        now_ms,
+        Some(decision_id),
+        &now.app,
+        now.title.as_deref(),
+        now.url.as_deref(),
+    )
+    .map_err(ApiError::internal)
+}
+
+/// GET /vault — parked distractions, newest first.
+async fn list_vault_handler(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<Vec<db::VaultRow>>, ApiError> {
+    let conn = db::open_events_db(&state.data_root.data_dir).map_err(ApiError::internal)?;
+    Ok(Json(db::list_vault_items(&conn, 200).map_err(ApiError::internal)?))
+}
+
+/// DELETE /vault/{id}
+async fn delete_vault_handler(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+) -> Result<StatusCode, ApiError> {
+    let conn = db::open_events_db(&state.data_root.data_dir).map_err(ApiError::internal)?;
+    if db::delete_vault_item(&conn, id).map_err(ApiError::internal)? {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(ApiError::not_found("vault item not found"))
+    }
 }
 
 #[cfg(test)]

@@ -12,6 +12,23 @@ export const summaries = writable<SummariesResponse | null>(null);
 export const summarizing = writable(false);
 export const rhythmReport = writable<RhythmReport | null>(null);
 
+export async function fetchVault() {
+  try {
+    vaultItems.set(await api.vault());
+  } catch {
+    // Keep the last list; the daemon-offline banner covers the failure.
+  }
+}
+
+export async function removeVaultItem(id: number) {
+  vaultItems.update(items => items.filter(i => i.id !== id));
+  try {
+    await api.removeVaultItem(id);
+  } catch {
+    await fetchVault();
+  }
+}
+
 export async function fetchRhythm(days = 7) {
   try {
     const data = await api.rhythm(days);

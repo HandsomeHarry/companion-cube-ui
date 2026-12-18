@@ -1,4 +1,4 @@
-import type { EventRow, SummariesResponse, RhythmReport } from './types';
+import type { EventRow, SummariesResponse, RhythmReport, VaultItem } from './types';
 
 const BASE = '/api';
 
@@ -12,7 +12,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     const detail = text ? `: ${text.slice(0, 200)}` : '';
     throw new Error(`daemon ${res.status}${detail}`);
   }
-  return res.json();
+  return res.status === 204 ? (undefined as T) : res.json();
 }
 
 export const api = {
@@ -73,6 +73,12 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(data),
     }),
+
+  vault: () =>
+    request<VaultItem[]>('/vault'),
+
+  removeVaultItem: (id: number) =>
+    request<void>(`/vault/${id}`, { method: 'DELETE' }),
 
   renameSession: (id: number, label: string) =>
     request<{ status: string; session_id: number }>(`/sessions/${id}`, {

@@ -9,8 +9,8 @@
 //! `UserEvent::Shutdown` back through the event-loop proxy so the process exits
 //! only after durable state has been written.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicI64, Ordering};
+use ccube_core::nudge::{Card, NudgePacer};
+use std::sync::{Arc, Mutex};
 use tao::event::{Event, StartCause};
 use tao::event_loop::{ControlFlow, EventLoop, EventLoopBuilder};
 use tokio_util::sync::CancellationToken;
@@ -33,6 +33,10 @@ pub enum UserEvent {
     Menu(MenuEvent),
     /// Focus state changed; repaint the icon and tooltip.
     State(TrayState, String),
+    /// Show the nudge card (replaces any open one).
+    ShowCard(Card),
+    /// Close the nudge card, if open.
+    CloseCard,
     /// The tokio runtime finished graceful shutdown; safe to exit the process.
     Shutdown,
 }
@@ -61,8 +65,9 @@ pub fn run(
     event_loop: EventLoop<UserEvent>,
     cancel: CancellationToken,
     dashboard_url: String,
-    snooze_until_ms: Arc<AtomicI64>,
+    nudges: Arc<Mutex<NudgePacer>>,
 ) -> ! {
+    let card_url = format!("{dashboard_url}/card");
     // Forward global menu events into the typed event loop so it wakes up.
     let proxy = event_loop.create_proxy();
     MenuEvent::set_event_handler(Some(move |e| {
@@ -96,8 +101,9 @@ pub fn run(
 
     // The TrayIcon is not Send and must live on the main thread inside the loop.
     let mut tray = None;
+    let mut card: Option<crate::card::CardWindow> = None;
 
-    event_loop.run(move |event, _, control_flow| {
+    event_loop.run(move |event, target, control_flow| {
         *control_flow = ControlFlow::Wait;
 
         match event {
@@ -150,11 +156,36 @@ pub fn run(
                 } else if let Some((_, mins)) =
                     snooze_ids.iter().find(|(id, _)| e.id == *id)
                 {
-                    let until = chrono::Utc::now().timestamp_millis() + mins * 60_000;
-                    snooze_until_ms.store(until, Ordering::Relaxed);
+                    let now = chrono::Utc::now().timestamp_millis();
+                    let mut pacer = nudges.lock().unwrap_or_else(|e| e.into_inner());
+                    if pacer.snooze_for(now, mins * 60_000) {
+                        drop(card.take());
+                    }
                     tracing::info!(minutes = mins, "tray: nudges snoozed");
                 }
             }
+            Event::UserEvent(UserEvent::ShowCard(c)) => {
+                // Close the old window before opening the new one.
+                drop(card.take());
+                match crate::card::open(target, &card_url) {
+                    Ok(w) => {
+                        card.replace(w);
+                    }
+                    Err(e) => {
+                        // No card on this platform or the webview failed:
+                        // an OS notification is the fallback. The pacer
+                        // must not wait on a card nobody can answer.
+                        tracing::warn!(error = %e, "nudge card unavailable, sending notification");
+                        crate::notify::send_nudge(c.decision_id, &c.message);
+                        let now = chrono::Utc::now().timestamp_millis();
+                        nudges
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .on_action(now, ccube_core::nudge::CardAction::Dismiss);
+                    }
+                }
+            }
+            Event::UserEvent(UserEvent::CloseCard) => drop(card.take()),
             Event::UserEvent(UserEvent::Shutdown) => {
                 // tokio cleanup is done; drop the status item and exit cleanly.
                 tray.take();
