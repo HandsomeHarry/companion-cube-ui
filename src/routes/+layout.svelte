@@ -4,7 +4,8 @@
   import Rhythm from '$components/Rhythm.svelte';
   import TimelineItems from '$components/TimelineItems.svelte';
   import { activeView, daemonOnline, historyEvents, loading, error, llmConfig, fetchLlmConfig, saveLlmConfig, summaries, summarizing, fetchSummaries, triggerSummarize } from '$lib/stores';
-  import { rhythmReport, fetchRhythm, llmHealth, fetchLlmHealth } from '$lib/stores';
+  import { rhythmReport, fetchRhythm, llmHealth, fetchLlmHealth, vaultItems, fetchVault, removeVaultItem } from '$lib/stores';
+  import VaultTable from '$components/VaultTable.svelte';
   import { api } from '$lib/api';
   import { onMount } from 'svelte';
   import type { SessionGroup, EventRow } from '$lib/types';
@@ -471,6 +472,7 @@
 
   function handleViewChange(view: 'history' | 'vault' | 'rhythm' | 'settings') {
     $activeView = view;
+    if (view === 'vault') fetchVault();
   }
 
   function setTheme(t: ThemeName) {
@@ -508,6 +510,9 @@
       }
       if ($activeView === 'rhythm') {
         fetchRhythm(7);
+      }
+      if ($activeView === 'vault') {
+        fetchVault();
       }
     }, 30_000);
 
@@ -636,6 +641,10 @@
                       use:autofocus
                     />
                   {:else}
+                    {#if group.open}
+                      <!-- The open session is the inferred intention; renaming it is the fix (logged as a correction). -->
+                      <span class="tl-header__looks">Looks like: working on</span>
+                    {/if}
                     <span class="tl-header__title" class:distraction={group.distraction}>
                       {group.title}
                     </span>
@@ -645,7 +654,7 @@
                     {#if group.pinned}
                       <span class="tl-header__pin" title="You've edited this session — auto-organize won't change it">⌖</span>
                     {/if}
-                    <button class="tl-header__edit" on:click|stopPropagation={() => startRenameSession(group.id)} title="Rename group">
+                    <button class="tl-header__edit" on:click|stopPropagation={() => startRenameSession(group.id)} title={group.open ? 'Not right? Say what you are working on' : 'Rename group'}>
                       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>
                     </button>
                   {/if}
@@ -700,8 +709,10 @@
       <h1 class="heading">Vault</h1>
       {#if !$daemonOnline}
         <p style="color:var(--ink-soft)">🔌 Daemon is not running.</p>
+      {:else if $vaultItems.length > 0}
+        <VaultTable items={$vaultItems} onRemove={removeVaultItem} />
       {:else}
-        <p style="color:var(--ink-soft)">🏦 Your vault is empty. Save distractions here when nudged, or add ideas manually.</p>
+        <p style="color:var(--ink-soft)">🏦 Your vault is empty. When a nudge card pops up, Save to Vault parks the distraction here for later.</p>
       {/if}
 
     {:else if $activeView === 'rhythm'}
@@ -1179,6 +1190,12 @@
   }
 
   /* The open (live) session */
+  .tl-header__looks {
+    font-size: 13px;
+    color: var(--ink-soft);
+    white-space: nowrap;
+  }
+
   .tl-header__now {
     font-size: 10px;
     font-weight: 600;

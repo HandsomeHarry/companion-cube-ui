@@ -1,96 +1,53 @@
 <script lang="ts">
   import type { VaultItem } from '$lib/types';
-  import VaultRow from './VaultRow.svelte';
 
   export let items: VaultItem[];
-</script>
+  export let onRemove: (id: number) => void;
 
-<div class="toolbar">
-  <div class="search">
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-      <circle cx="11" cy="11" r="8"/>
-      <line x1="21" y1="21" x2="16.65" y2="16.65"/>
-    </svg>
-    <input type="text" placeholder="Search ideas..." />
-  </div>
-  <button class="add-btn" aria-label="Add idea">+</button>
-</div>
+  function relativeDate(ts: number): string {
+    const d = new Date(ts);
+    const diffDays = Math.floor((Date.now() - ts) / (1000 * 60 * 60 * 24));
+    if (diffDays === 0) return `Today, ${d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`;
+    if (diffDays === 1) return 'Yesterday';
+    return d.toLocaleDateString();
+  }
+
+  // Only open http(s) links; captured URLs are untrusted.
+  function safeUrl(url: string | null): string | null {
+    return url && /^https?:\/\//i.test(url) ? url : null;
+  }
+</script>
 
 <table class="vault-table">
   <thead>
     <tr>
-      <th>Idea</th>
-      <th>Items</th>
+      <th>Saved for later</th>
+      <th>App</th>
       <th>Added</th>
       <th></th>
     </tr>
   </thead>
   <tbody>
     {#each items as item (item.id)}
-      <VaultRow {item} />
+      <tr class="row">
+        <td class="row__what">
+          {#if safeUrl(item.url)}
+            <a href={safeUrl(item.url)} target="_blank" rel="noopener noreferrer">{item.title ?? item.url}</a>
+          {:else}
+            {item.title ?? item.app}
+          {/if}
+        </td>
+        <td class="row__app">{item.app}</td>
+        <td class="row__added">{relativeDate(item.ts)}</td>
+        <td class="row__actions">
+          <button class="row__remove" aria-label="Remove from Vault" title="Done with it" on:click={() => onRemove(item.id)}>✓</button>
+        </td>
+      </tr>
     {/each}
   </tbody>
 </table>
 
 <style>
-  .toolbar {
-    display: flex;
-    justify-content: flex-end;
-    gap: 10px;
-    margin: 8px 0 18px;
-  }
-
-  .search {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    width: 240px;
-    background: var(--card-white);
-    border: 1px solid var(--divider);
-    border-radius: var(--r-control);
-    padding: 7px 12px;
-    transition: border-color var(--t-fast) var(--ease);
-  }
-
-  .search:focus-within {
-    border-color: var(--brand-orange);
-  }
-
-  .search svg {
-    color: var(--ink-faint);
-    flex-shrink: 0;
-  }
-
-  .search input {
-    border: none;
-    outline: none;
-    font-size: 13px;
-    color: var(--ink);
-    background: transparent;
-    width: 100%;
-    font-family: var(--font-ui);
-  }
-
-  .search input::placeholder {
-    color: var(--ink-faint);
-  }
-
-  .add-btn {
-    width: 32px;
-    height: 32px;
-    border-radius: var(--r-control);
-    background: var(--brand-orange);
-    color: var(--on-orange);
-    font-size: 18px;
-    display: grid;
-    place-items: center;
-    transition: background var(--t-fast) var(--ease);
-  }
-
-  .add-btn:hover {
-    background: var(--brand-orange-hov);
-  }
-
   .vault-table {
     width: 100%;
     border-collapse: collapse;
@@ -108,6 +65,57 @@
   }
 
   .vault-table th:last-child {
-    width: 80px;
+    width: 48px;
+  }
+
+  .row td {
+    padding: 12px;
+    border-bottom: 1px solid var(--divider);
+    font-size: 14px;
+    vertical-align: middle;
+  }
+
+  .row:hover td {
+    background: var(--row-hover);
+  }
+
+  .row__what {
+    color: var(--ink);
+    overflow-wrap: anywhere;
+  }
+
+  .row__what a {
+    color: var(--ink);
+  }
+
+  .row__app {
+    color: var(--ink-soft);
+    font-size: 13px;
+  }
+
+  .row__added {
+    color: var(--ink-faint);
+    font-size: 13px;
+    white-space: nowrap;
+  }
+
+  .row__remove {
+    width: 28px;
+    height: 28px;
+    border-radius: 6px;
+    display: grid;
+    place-items: center;
+    color: var(--ink-faint);
+    opacity: 0;
+    transition: all var(--t-fast) var(--ease);
+  }
+
+  .row:hover .row__remove {
+    opacity: 1;
+  }
+
+  .row__remove:hover {
+    background: var(--paper-panel);
+    color: var(--brand-orange);
   }
 </style>

@@ -14,12 +14,14 @@ export interface EventRow {
   llm_desc: string | null;
 }
 
+/** A distraction parked from a nudge card: what was on screen then. */
 export interface VaultItem {
   id: number;
   ts: number;
-  idea: string;
-  items: string;
-  favorited: boolean;
+  decision_id: number | null;
+  app: string;
+  title: string | null;
+  url: string | null;
 }
 
 export interface SessionGroup {

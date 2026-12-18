@@ -1,3 +1,4 @@
+mod card;
 pub mod http;
 mod notify;
 mod scheduler;
@@ -135,7 +136,20 @@ fn main() -> Result<()> {
     let cancel = CancellationToken::new();
     let detector_trigger = Arc::new(Notify::new());
     let cached_summaries = Arc::new(tokio::sync::RwLock::new(None));
-    let snooze_until_ms = Arc::new(std::sync::atomic::AtomicI64::new(0));
+    let nudges = Arc::new(std::sync::Mutex::new(ccube_core::nudge::NudgePacer::default()));
+
+    // Resolve the loopback port (override with CCUBE_PORT; consistent with the
+    // other CCUBE_* env conventions). The tray opens this URL in the browser.
+    let port: u16 = std::env::var("CCUBE_PORT")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(7431);
+    let dashboard_url = format!("http://localhost:{port}");
+
+    // 9. Build the main-thread event loop before the shared state, so the
+    //    state can hold a proxy (nudge cards open on the main thread).
+    let event_loop = tray::build_event_loop();
+    let proxy = event_loop.create_proxy();
 
     let state = Arc::new(AppState {
         data_root: root,
@@ -148,21 +162,9 @@ fn main() -> Result<()> {
         curator_mutex: Arc::new(tokio::sync::Mutex::new(())),
         curator_schedule_hour,
         cached_summaries,
-        snooze_until_ms: snooze_until_ms.clone(),
+        nudges: nudges.clone(),
+        ui: std::sync::Mutex::new(event_loop.create_proxy()),
     });
-
-    // Resolve the loopback port (override with CCUBE_PORT; consistent with the
-    // other CCUBE_* env conventions). The tray opens this URL in the browser.
-    let port: u16 = std::env::var("CCUBE_PORT")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(7431);
-    let dashboard_url = format!("http://localhost:{port}");
-
-    // 9. Build the main-thread event loop before spawning the runtime, so we can
-    //    hand a proxy to the tokio thread for the shutdown handshake.
-    let event_loop = tray::build_event_loop();
-    let proxy = event_loop.create_proxy();
 
     // 10. Spawn the tokio runtime on a background thread. When it finishes its
     //     graceful shutdown it signals the event loop to exit.
@@ -182,7 +184,7 @@ fn main() -> Result<()> {
         .context("failed to spawn tokio runtime thread")?;
 
     // 11. Run the tray event loop on the main thread (never returns).
-    tray::run(event_loop, cancel, dashboard_url, snooze_until_ms)
+    tray::run(event_loop, cancel, dashboard_url, nudges)
 }
 
 /// Drive all async subsystems: capture loop, scheduler, summarize loop, and the

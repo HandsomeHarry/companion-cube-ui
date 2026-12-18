@@ -24,6 +24,11 @@ include_dir = "0.7"
 tray-icon = { version = "0.24", default-features = false }
 tao = "0.34"
 
+# The nudge card's webview. Linux has no card (it falls back to notify-send),
+# which keeps GTK/WebKit out of the build.
+[target.'cfg(any(target_os = "macos", windows))'.dependencies]
+wry = { version = "0.57", default-features = false, features = ["os-webview"] }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-core-foundation = { version = "0.3", features = ["CFRunLoop"] }
 objc2 = "0.6"

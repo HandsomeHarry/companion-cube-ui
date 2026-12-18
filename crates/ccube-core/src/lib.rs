@@ -5,6 +5,7 @@ pub mod eval;
 pub mod focus_mode;
 pub mod llm;
 pub mod memory;
+pub mod nudge;
 pub mod paths;
 pub mod rhythm;
 pub mod service;

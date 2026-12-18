@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Companion Cube</title>
+<style>
+  :root {
+    --orange: #F16A01; --orange-deep: #C8480E;
+    --paper: #FEFCF4; --panel: #FBF4E6; --line: #E8DFCC;
+    --ink: #2A2622; --ink-soft: #6B6359; --ink-faint: #A39B8E;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --orange: #FF7A1A; --orange-deep: #FFA255;
+      --paper: #1F1B17; --panel: #2A2520; --line: #3A332C;
+      --ink: #ECE4D6; --ink-soft: #A8A096; --ink-faint: #6E665B;
+    }
+  }
+  * { box-sizing: border-box; margin: 0; }
+  html, body { height: 100%; overflow: hidden; }
+  body {
+    font: 14px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+    color: var(--ink); background: var(--paper);
+    border: 1px solid var(--line); border-top: 4px solid var(--orange);
+    padding: 12px 14px; display: flex; flex-direction: column; gap: 8px;
+    user-select: none; -webkit-user-select: none; cursor: default;
+  }
+  header { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--ink-soft); }
+  header .cube { width: 10px; height: 10px; background: var(--orange); border-radius: 2px; }
+  header .kind { margin-left: auto; color: var(--orange-deep); font-weight: 600; }
+  #message { font-size: 15px; font-weight: 500; flex: 1; overflow: hidden;
+    display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }
+  #intention { font-size: 12px; color: var(--ink-soft); display: flex; gap: 6px; align-items: baseline; min-height: 22px; }
+  #intention b { color: var(--ink); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 200px; }
+  #intention input { flex: 1; font: inherit; color: var(--ink); background: var(--panel);
+    border: 1px solid var(--line); border-radius: 4px; padding: 2px 6px; user-select: text; -webkit-user-select: text; }
+  .link { background: none; border: 0; padding: 0; font: inherit; color: var(--ink-faint);
+    text-decoration: underline; cursor: pointer; }
+  .actions { display: flex; gap: 6px; }
+  .btn { flex: 1; font: inherit; font-size: 13px; font-weight: 600; padding: 7px 8px; border-radius: 6px;
+    border: 1px solid var(--line); background: var(--panel); color: var(--ink); cursor: pointer; position: relative; overflow: hidden; white-space: nowrap; }
+  .btn:hover { border-color: var(--ink-faint); }
+  .btn.primary { background: var(--orange); border-color: var(--orange); color: #fff; }
+  .btn:disabled { opacity: .5; cursor: default; }
+  #snooze .fill { position: absolute; inset: 0; background: var(--orange); opacity: .25;
+    transform-origin: left; transform: scaleX(0); }
+  #snooze.holding .fill { transform: scaleX(1); transition: transform 3s linear; }
+  #snooze span { position: relative; }
+</style>
+</head>
+<body>
+  <header><span class="cube"></span><span>Companion Cube</span><span class="kind" id="kind"></span></header>
+  <p id="message"></p>
+  <div id="intention" hidden></div>
+  <div class="actions">
+    <button class="btn primary" id="back">Back to it</button>
+    <button class="btn" id="vault" title="Park this for later. It'll be waiting in your Vault.">Save to Vault</button>
+    <button class="btn" id="snooze" title="Hold for 3 seconds to snooze nudges for 15 minutes"><span class="fill"></span><span id="snooze-label">Hold to snooze</span></button>
+  </div>
+<script>
+  "use strict";
+  const HOLD_MS = 3000;
+  const KIND_LABEL = { nudge: "", reminder: "Reminder", break: "Break time?" };
+  let card = null;
+
+  const $ = (id) => document.getElementById(id);
+
+  async function api(path, init) {
+    const res = await fetch("/api" + path, init);
+    if (!res.ok) throw new Error(res.status + " " + path);
+    return res.status === 204 ? null : res.json();
+  }
+
+  function setBusy(busy) {
+    for (const b of document.querySelectorAll(".btn")) b.disabled = busy;
+  }
+
+  async function act(action) {
+    if (!card) return;
+    setBusy(true);
+    try {
+      await api("/nudge/card/action", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ decision_id: card.decision_id, action }),
+      });
+      // The daemon closes this window.
+    } catch (e) {
+      console.warn(e);
+      setBusy(false);
+    }
+  }
+
+  function renderIntention() {
+    const box = $("intention");
+    box.replaceChildren();
+    const i = card && card.intention;
+    if (!i) { box.hidden = true; return; }
+    box.hidden = false;
+    const label = document.createElement("b");
+    label.textContent = i.label;
+    label.title = i.label;
+    const fix = document.createElement("button");
+    fix.className = "link";
+    fix.textContent = "Not right?";
+    fix.addEventListener("click", editIntention);
+    box.append("Looks like: working on", label, fix);
+  }
+
+  function editIntention() {
+    const i = card.intention;
+    const box = $("intention");
+    box.replaceChildren();
+    const input = document.createElement("input");
+    input.value = i.label;
+    input.placeholder = "What are you working on?";
+    input.maxLength = 120;
+    const save = document.createElement("button");
+    save.className = "link";
+    save.textContent = "Save";
+    const commit = async () => {
+      const label = input.value.trim();
+      if (!label || label === i.label) { renderIntention(); return; }
+      try {
+        // Renaming the session logs a correction, which trains the detector.
+        await api("/sessions/" + i.session_id, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ label }),
+        });
+        i.label = label;
+      } catch (e) { console.warn(e); }
+      renderIntention();
+    };
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") commit();
+      if (e.key === "Escape") renderIntention();
+    });
+    save.addEventListener("click", commit);
+    box.append(input, save);
+    input.focus();
+    input.select();
+  }
+
+  // Hold-to-snooze: a deliberate 3-second hold, so a reflexive click can't
+  // silence the cube. Releasing early cancels.
+  let holdTimer = null;
+  const snooze = $("snooze");
+  function startHold(e) {
+    if (snooze.disabled || holdTimer) return;
+    e.preventDefault();
+    snooze.classList.add("holding");
+    $("snooze-label").textContent = "Keep holding";
+    holdTimer = setTimeout(() => { holdTimer = null; act("snooze"); }, HOLD_MS);
+  }
+  function cancelHold() {
+    if (!holdTimer) return;
+    clearTimeout(holdTimer);
+    holdTimer = null;
+    snooze.classList.remove("holding");
+    $("snooze-label").textContent = "Hold to snooze";
+  }
+  snooze.addEventListener("pointerdown", startHold);
+  snooze.addEventListener("pointerup", cancelHold);
+  snooze.addEventListener("pointerleave", cancelHold);
+  snooze.addEventListener("pointercancel", cancelHold);
+
+  $("back").addEventListener("click", () => act("dismiss"));
+  $("vault").addEventListener("click", () => act("vault"));
+
+  api("/nudge/card").then((c) => {
+    card = c;
+    if (!card) { setBusy(true); return; }
+    $("kind").textContent = KIND_LABEL[card.kind] || "";
+    $("message").textContent = card.message;
+    renderIntention();
+  }).catch((e) => { console.warn(e); setBusy(true); });
+</script>
+</body>
+</html>
